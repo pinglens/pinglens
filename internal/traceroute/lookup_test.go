@@ -64,28 +64,50 @@ func TestHopNamesMissingRecordRetriedAfterFiveMinutes(t *testing.T) {
 	}
 }
 
-// TestHopNamesFailureKeepsAnswer covers a resolver outage at refresh time:
-// the last answer stays and the lookup is retried every 30 seconds.
-func TestHopNamesFailureKeepsAnswer(t *testing.T) {
+func TestHopNamesFailureBackoff(t *testing.T) {
 	dns, names, clock := newTestHopNames(t)
 	dns.set(privatePTR, ptr("gw1.example.net."))
 	lookup(t, names, privateHop)
 
 	dns.drop(privatePTR)
 	clock.Advance(answerLifetime)
-	if got := lookup(t, names, privateHop); got.Host != "gw1.example.net" || dns.queries(privatePTR) != 2 {
-		t.Fatalf("failed refresh: host %q after %d queries, want the old answer and 2", got.Host, dns.queries(privatePTR))
-	}
-	clock.Advance(failureRetry - time.Second)
 	lookup(t, names, privateHop)
-	if n := dns.queries(privatePTR); n != 2 {
-		t.Fatalf("retried before 30s (%d queries)", n)
+	delays := []time.Duration{30 * time.Second, time.Minute, 2 * time.Minute, 4 * time.Minute,
+		8 * time.Minute, 16 * time.Minute, 30 * time.Minute, 30 * time.Minute}
+	for i, delay := range delays {
+		clock.Advance(delay - time.Second)
+		if got := lookup(t, names, privateHop); got.Host != "gw1.example.net" || dns.queries(privatePTR) != i+2 {
+			t.Fatalf("retry %d: stale host %q, queries %d before %s", i+1, got.Host, dns.queries(privatePTR), delay)
+		}
+		if i == len(delays)-1 {
+			dns.set(privatePTR, ptr("gw2.example.net."))
+		}
+		clock.Advance(time.Second)
+		got := lookup(t, names, privateHop)
+		if dns.queries(privatePTR) != i+3 {
+			t.Fatalf("retry %d: queries %d at %s, want %d", i+1, dns.queries(privatePTR), delay, i+3)
+		}
+		if i == len(delays)-1 && got.Host != "gw2.example.net" {
+			t.Fatalf("after recovery: host = %q", got.Host)
+		}
 	}
 
-	dns.set(privatePTR, ptr("gw2.example.net."))
-	clock.Advance(time.Second)
-	if got := lookup(t, names, privateHop); got.Host != "gw2.example.net" {
-		t.Fatalf("after 30s: host = %q, want the retried answer", got.Host)
+	// Both a successful refresh and a definitive miss restart the backoff.
+	dns.drop(privatePTR)
+	clock.Advance(answerLifetime)
+	lookup(t, names, privateHop)
+	dns.nxdomain(privatePTR)
+	clock.Advance(failureRetry)
+	if got := lookup(t, names, privateHop); got.Host != "" {
+		t.Fatalf("first retry after success: host = %q, want a miss", got.Host)
+	}
+	dns.drop(privatePTR)
+	clock.Advance(missingLifetime)
+	lookup(t, names, privateHop)
+	dns.set(privatePTR, ptr("gw3.example.net."))
+	clock.Advance(failureRetry)
+	if got := lookup(t, names, privateHop); got.Host != "gw3.example.net" {
+		t.Fatalf("first retry after a miss: host = %q", got.Host)
 	}
 }
 

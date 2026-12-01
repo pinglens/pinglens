@@ -186,6 +186,11 @@ Every series except `pinglens_trace_hop_info` also carries `target` and the
 target's labels. `ttl` is zero-padded (`01`), so it sorts in hop order. Loss
 per hop is `1 - replies / probes sent` over any window.
 
+The exporter keeps the last hop name or AS annotation when its DNS lookup
+fails. Each field retries independently after 30 seconds and doubles the delay
+on consecutive failures up to 30 minutes, with ±20% jitter. A DNS answer,
+including a missing record, resets the backoff.
+
 The RTT histogram is a [native histogram](https://prometheus.io/docs/specs/native_histograms/)
 (8 buckets per doubling, each about 9% wide). Scraped natively it is one
 series per hop and responding address that carries the whole latency
