@@ -31,6 +31,7 @@ const (
 	answerLifetime  = time.Hour
 	missingLifetime = 5 * time.Minute
 	failureRetry    = 30 * time.Second
+	failureRetryCap = 30 * time.Minute
 	lifetimeJitter  = 0.2
 	// settleAfter is how long a field may keep failing without ever
 	// answering before it settles empty, so a hop whose PTR server never
@@ -52,9 +53,9 @@ type HopName struct {
 // name and origin ASN by address, and the AS description by ASN. Lookups run
 // asynchronously, one at a time per field. A positive answer is used for
 // about an hour after its lookup finished, a missing record (NXDOMAIN, NODATA
-// or an unusable answer) for about five minutes, and a failed lookup
-// (timeout, SERVFAIL) is retried after about 30 seconds while keeping the
-// previous answer. Entries unseen for the retention period are pruned.
+// or an unusable answer) for about five minutes. Failures keep the previous
+// answer and double the retry interval from 30 seconds up to 30 minutes,
+// with jitter. Entries unseen for the retention period are pruned.
 type HopNames struct {
 	resolver *net.Resolver
 	retain   time.Duration
@@ -122,8 +123,9 @@ type cachedLookup struct {
 	// miss); failingSince is when lookups started failing without an answer
 	// yet. See settled.
 	answered     bool
-	failingSince time.Time
 	busy         bool
+	failingSince time.Time
+	backoff      time.Duration
 	retryAt      time.Time
 }
 
@@ -325,10 +327,12 @@ func (r *cachedLookup) store(value string, err error, now time.Time, jitter func
 		if !r.answered && r.failingSince.IsZero() {
 			r.failingSince = now
 		}
-		r.retryAt = now.Add(jitter(failureRetry))
+		r.backoff = min(failureRetryCap, max(failureRetry, 2*r.backoff))
+		r.retryAt = now.Add(jitter(r.backoff))
 		return
 	}
 	r.answered = true
+	r.backoff = 0
 	r.failingSince = time.Time{}
 	r.value = value
 	if value == "" {
