@@ -186,10 +186,14 @@ Every series except `pinglens_trace_hop_info` also carries `target` and the
 target's labels. `ttl` is zero-padded (`01`), so it sorts in hop order. Loss
 per hop is `1 - replies / probes sent` over any window.
 
-The exporter keeps the last hop name or AS annotation when its DNS lookup
-fails. Each field retries independently after 30 seconds and doubles the delay
-on consecutive failures up to 30 minutes, with ±20% jitter. A DNS answer,
-including a missing record, resets the backoff.
+For active hops, the exporter refreshes successful Team Cymru origin ASN and
+AS name lookups every 24 hours and PTR names every hour. It evicts hops unseen
+for an hour and shared AS names unused for an hour.
+
+On lookup failure the exporter keeps the last answer. Each field retries
+independently after 30 seconds and doubles the delay up to one hour before
+applying ±20% jitter (48–72 minutes at the cap). A DNS answer, including a
+missing record, resets the backoff. Refresh intervals also use ±20% jitter.
 
 The RTT histogram is a [native histogram](https://prometheus.io/docs/specs/native_histograms/)
 (8 buckets per doubling, each about 9% wide). Scraped natively it is one
