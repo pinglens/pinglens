@@ -46,13 +46,8 @@ type HopName struct {
 	ASName string
 }
 
-// HopNames annotates hop addresses with three independent lookups: the PTR
-// name and origin ASN by address, and the AS description by ASN. Lookups run
-// asynchronously, one at a time per field. Successful PTR answers refresh
-// hourly and Cymru answers daily. Missing records refresh after five minutes.
-// Failures keep the previous answer and double the retry interval from
-// 30 seconds up to an hour. Refreshes and retries are jittered. Entries
-// unseen for the retention period are pruned.
+// HopNames caches PTR names, origin ASNs and AS descriptions. An optional
+// local lookup supplies AS annotations; missing fields are resolved via DNS.
 type HopNames struct {
 	resolver *net.Resolver
 	retain   time.Duration
@@ -61,6 +56,7 @@ type HopNames struct {
 	slots    chan struct{}
 
 	mu      sync.Mutex
+	localAS func(netip.Addr) (string, string, error)
 	hops    map[netip.Addr]*hopEntry
 	asNames map[string]*asNameEntry
 
@@ -104,8 +100,9 @@ type hopEntry struct {
 	seen time.Time
 	ptr  cachedLookup
 	// noASN marks addresses without a public origin AS (private, reserved).
-	noASN bool
-	asn   cachedLookup
+	noASN              bool
+	asn                cachedLookup
+	localASN, localOrg string
 }
 
 type asNameEntry struct {
@@ -149,6 +146,35 @@ func NewHopNames(resolver *net.Resolver, retain time.Duration) *HopNames {
 	}
 }
 
+// SetASNLookup installs a local ASN and organization lookup and refreshes
+// cached hops from it. Passing nil restores DNS-only lookups. When this
+// method returns, the previous lookup is no longer in use.
+func (c *HopNames) SetASNLookup(lookup func(netip.Addr) (string, string, error)) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.localAS = lookup
+	for addr, entry := range c.hops {
+		c.loadASLocked(addr, entry)
+	}
+}
+
+func (c *HopNames) loadASLocked(addr netip.Addr, entry *hopEntry) {
+	if c.localAS != nil && !entry.noASN {
+		if asn, org, err := c.localAS(addr); err == nil && asn != "" {
+			entry.localASN, entry.localOrg = asn, org
+			return
+		}
+	}
+	entry.localASN, entry.localOrg = "", ""
+}
+
+func (e *hopEntry) origin() string {
+	if e.localASN != "" {
+		return e.localASN
+	}
+	return e.asn.value
+}
+
 // jitterLifetime scales d by a random factor in [1-lifetimeJitter,
 // 1+lifetimeJitter).
 func jitterLifetime(d time.Duration) time.Duration {
@@ -165,6 +191,7 @@ func (c *HopNames) Get(addr netip.Addr) (HopName, bool) {
 	entry := c.hops[addr]
 	if entry == nil {
 		entry = &hopEntry{noASN: !target.AddressAllowed(addr)}
+		c.loadASLocked(addr, entry)
 		c.hops[addr] = entry
 	}
 	entry.seen = now
@@ -172,9 +199,11 @@ func (c *HopNames) Get(addr netip.Addr) (HopName, bool) {
 		return lookupHost(ctx, c.resolver, addr)
 	}, nil)
 	if !entry.noASN {
-		c.refreshLocked(&entry.asn, &c.asnLookups, now, cymruLifetime, func(ctx context.Context) (string, error) {
-			return lookupASN(ctx, c.resolver, addr)
-		}, func(now time.Time) { c.touchASNameLocked(entry, now) })
+		if entry.localASN == "" {
+			c.refreshLocked(&entry.asn, &c.asnLookups, now, cymruLifetime, func(ctx context.Context) (string, error) {
+				return lookupASN(ctx, c.resolver, addr)
+			}, func(now time.Time) { c.touchASNameLocked(entry, now) })
+		}
 		c.touchASNameLocked(entry, now)
 	}
 	return c.nameLocked(entry, now)
@@ -261,11 +290,11 @@ func (c *HopNames) nameLocked(entry *hopEntry, now time.Time) (HopName, bool) {
 	if entry.noASN {
 		return name, done
 	}
-	done = done && entry.asn.settled(now)
-	if entry.asn.value == "" {
+	done = done && (entry.localASN != "" || entry.asn.settled(now))
+	name.ASN, name.ASName = entry.origin(), entry.localOrg
+	if name.ASN == "" || name.ASName != "" {
 		return name, done
 	}
-	name.ASN = entry.asn.value
 	if as := c.asNames[name.ASN]; as != nil && as.name.settled(now) {
 		name.ASName = as.name.value
 	} else {
@@ -277,8 +306,8 @@ func (c *HopNames) nameLocked(entry *hopEntry, now time.Time) (HopName, bool) {
 // touchASNameLocked marks the description of entry's current ASN as in use
 // and refreshes it when due. One entry per ASN serves every hop in the AS.
 func (c *HopNames) touchASNameLocked(entry *hopEntry, now time.Time) {
-	asn := entry.asn.value
-	if asn == "" {
+	asn := entry.origin()
+	if asn == "" || entry.localOrg != "" {
 		return
 	}
 	as := c.asNames[asn]

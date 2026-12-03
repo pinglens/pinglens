@@ -25,6 +25,41 @@ var privateHop = netip.MustParseAddr("192.0.2.9")
 
 const privatePTR = "9.2.0.192.in-addr.arpa."
 
+func TestHopNamesLocalASNFallback(t *testing.T) {
+	dns, names, _ := newTestHopNames(t)
+	addr := netip.MustParseAddr("8.8.4.4")
+	const origin = "4.4.8.8.origin.asn.cymru.com."
+	dns.set("4.4.8.8.in-addr.arpa.", ptr("router.example.net."))
+	dns.set(origin, txt("64501 | 8.8.4.0/24 | US | arin | 2023-12-28"))
+	dns.set("AS64501.asn.cymru.com.", txt("64501 | US | arin | 2023-12-28 | DNS ORG"))
+	dns.set("AS64502.asn.cymru.com.", txt("64502 | US | arin | 2023-12-28 | PARTIAL ORG"))
+
+	setLocal := func(asn, org string) {
+		names.SetASNLookup(func(netip.Addr) (string, string, error) { return asn, org, nil })
+	}
+	check := func(asn, org string, wantOriginQueries int) {
+		t.Helper()
+		got := lookup(t, names, addr)
+		if want := (HopName{Host: "router.example.net", ASN: asn, ASName: org}); got != want {
+			t.Fatalf("hop = %+v, want %+v", got, want)
+		}
+		if n := dns.queries(origin); n != wantOriginQueries {
+			t.Fatalf("Cymru origin queries = %d, want %d", n, wantOriginQueries)
+		}
+	}
+	setLocal("AS64500", "LOCAL ORG")
+	check("AS64500", "LOCAL ORG", 0)
+	if n := dns.queries("AS64500.asn.cymru.com."); n != 0 {
+		t.Fatalf("queried Cymru for a known organization %d times", n)
+	}
+	setLocal("AS64502", "")
+	check("AS64502", "PARTIAL ORG", 0)
+	setLocal("", "")
+	check("AS64501", "DNS ORG", 1)
+	setLocal("AS64500", "UPDATED ORG")
+	check("AS64500", "UPDATED ORG", 1)
+}
+
 // TestHopNamesAnswerExpiresAfterAnHour covers the original bug: a hop that
 // keeps replying must not keep its answer cached beyond its lifetime.
 func TestHopNamesAnswerExpiresAfterAnHour(t *testing.T) {

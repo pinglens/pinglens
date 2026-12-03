@@ -48,6 +48,38 @@ securityContext:
     add:
       - NET_RAW
 
+# Local MaxMind-compatible ASN database. An empty path uses Team Cymru.
+geoip:
+  databasePath: ""
+  updater:
+    # Download GeoLite2-ASN into a pod-local volume.
+    enabled: false
+    # Use a Secret in the release namespace, or supply accountId and licenseKey.
+    existingSecret: ""
+    accountIdKey: account-id
+    licenseKeyKey: license-key
+    accountId: ""
+    licenseKey: ""
+    refreshHours: 24
+    # Holds the current database and its replacement during an update.
+    sizeLimit: 128Mi
+    image:
+      repository: ghcr.io/maxmind/geoipupdate
+      tag: v8.0.0
+      pullPolicy: IfNotPresent
+    resources:
+      requests:
+        cpu: 10m
+        memory: 16Mi
+      limits:
+        memory: 128Mi
+
+# Additional Kubernetes containers, volumes and exporter mounts.
+extraInitContainers: []
+extraContainers: []
+extraVolumes: []
+extraVolumeMounts: []
+
 service:
   type: ClusterIP
   port: 9430
