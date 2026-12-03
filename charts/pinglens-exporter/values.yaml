@@ -48,6 +48,10 @@ securityContext:
     add:
       - NET_RAW
 
+cymru:
+  # Maximum retry interval for failed Team Cymru origin ASN and AS name lookups.
+  maxBackoff: "1h"
+
 # Local MaxMind-compatible ASN database. An empty path uses Team Cymru.
 geoip:
   databasePath: ""

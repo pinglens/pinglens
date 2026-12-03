@@ -34,13 +34,14 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	configPath := env("PINGLENS_EXPORTER_CONFIG", "/config/config.yml")
 	listen := env("PINGLENS_EXPORTER_LISTEN", ":9430")
 	reloadInterval := envDuration("PINGLENS_EXPORTER_RELOAD_INTERVAL", 30*time.Second)
+	cymruMaxBackoff := envDuration("PINGLENS_EXPORTER_CYMRU_MAX_BACKOFF", time.Hour)
 
 	prober, err := traceroute.NewProber(logger)
 	if err != nil {
 		return err
 	}
 	defer prober.Close()
-	names := traceroute.NewHopNames(net.DefaultResolver, time.Hour)
+	names := traceroute.NewHopNames(net.DefaultResolver, time.Hour, cymruMaxBackoff)
 	exp, err := exporter.New(logger, configPath, prober, names)
 	if err != nil {
 		return err

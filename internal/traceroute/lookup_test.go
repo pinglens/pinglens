@@ -146,6 +146,70 @@ func TestHopNamesFailureBackoff(t *testing.T) {
 	}
 }
 
+func TestCymruRetryCeiling(t *testing.T) {
+	dns, names, clock := newTestHopNames(t)
+	const cap = 32 * time.Second
+	names.cymruMaxBackoff = cap
+	names.jitter = func(d time.Duration) time.Duration { return d + d/5 }
+	addr := netip.MustParseAddr("8.8.4.4")
+	partial := netip.MustParseAddr("8.8.8.8")
+	names.SetASNLookup(func(ip netip.Addr) (string, string, error) {
+		if ip == partial {
+			return "AS15169", "", nil
+		}
+		return "", "", nil
+	})
+	// No DNS replies: PTR's first retry is due at 36s, both Cymru retries at 32s.
+	lookup(t, names, addr)
+	lookup(t, names, partial)
+	const origin, org, ptr = "4.4.8.8.origin.asn.cymru.com.", "AS15169.asn.cymru.com.", "4.4.8.8.in-addr.arpa."
+	for i := 1; i <= 2; i++ {
+		clock.Advance(cap - time.Second)
+		lookup(t, names, addr)
+		lookup(t, names, partial)
+		if dns.queries(origin) != i || dns.queries(org) != i {
+			t.Fatal("Cymru retried before its ceiling")
+		}
+		clock.Advance(time.Second)
+		lookup(t, names, addr)
+		lookup(t, names, partial)
+		if dns.queries(origin) != i+1 || dns.queries(org) != i+1 {
+			t.Fatal("expected both Cymru fields to retry at their ceiling")
+		}
+		if dns.queries(ptr) != i {
+			t.Fatal("PTR followed the Cymru retry schedule")
+		}
+	}
+}
+
+func TestCymruDailyBackoffAndRecovery(t *testing.T) {
+	const limit = 24 * time.Hour
+	now := time.Unix(0, 0)
+	rec := cachedLookup{}
+	jitter := func(d time.Duration) time.Duration { return d + d/5 }
+	for _, nominal := range []time.Duration{
+		30 * time.Second, time.Minute, 2 * time.Minute, 4 * time.Minute,
+		8 * time.Minute, 16 * time.Minute, 32 * time.Minute, 64 * time.Minute,
+		128 * time.Minute, 256 * time.Minute, 512 * time.Minute, 1024 * time.Minute,
+		limit, limit,
+	} {
+		rec.store("", context.DeadlineExceeded, now, limit, jitter)
+		if wait, want := rec.retryAt.Sub(now), min(jitter(nominal), limit); wait != want {
+			t.Fatalf("retry delay = %s, want %s", wait, want)
+		}
+		now = rec.retryAt
+	}
+	rec.store("", nil, now, limit, jitter)
+	if wait := rec.retryAt.Sub(now); wait != jitter(5*time.Minute) {
+		t.Fatalf("negative cache duration = %s", wait)
+	}
+	now = rec.retryAt
+	rec.store("", context.DeadlineExceeded, now, limit, jitter)
+	if wait := rec.retryAt.Sub(now); wait != jitter(30*time.Second) {
+		t.Fatalf("first retry after definitive miss = %s", wait)
+	}
+}
+
 // TestHopNamesASNChangeDropsOldDescription covers an address that moves to
 // another AS: the old AS description must never be reported with the new
 // ASN, even while the new description cannot be looked up.
@@ -296,7 +360,7 @@ func newTestHopNames(t *testing.T) (*fakeDNS, *HopNames, *fakeClock) {
 	t.Cleanup(func() { lookupTimeout = previous })
 	dns := newFakeDNS(t)
 	clock := &fakeClock{now: time.Unix(1_700_000_000, 0)}
-	names := NewHopNames(dns.resolver, time.Hour)
+	names := NewHopNames(dns.resolver, time.Hour, time.Hour)
 	names.now = clock.Now
 	// Exact lifetimes keep the expiry tests on fixed boundaries.
 	names.jitter = func(d time.Duration) time.Duration { return d }
