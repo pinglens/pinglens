@@ -167,6 +167,7 @@ docker run --cap-drop ALL --cap-add NET_RAW --user 0 -p 9430:9430 \
 | `PINGLENS_EXPORTER_CONFIG` | `/config/config.yml` | Config file |
 | `PINGLENS_EXPORTER_LISTEN` | `:9430` | Listen address |
 | `PINGLENS_EXPORTER_ASN_DB` | empty | Path to a GeoLite2-ASN or GeoIP2-ASN `.mmdb` file |
+| `PINGLENS_EXPORTER_CYMRU_MAX_BACKOFF` | `1h` | Maximum retry interval for failed Team Cymru lookups (Helm: `cymru.maxBackoff`) |
 | `PINGLENS_EXPORTER_RELOAD_INTERVAL` | `30s` | How often the exporter checks its config and ASN database for updates |
 | `PINGLENS_LOG_LEVEL` | `info` | Log level |
 
@@ -195,9 +196,12 @@ come from DNS. The exporter loads replacement files in place and keeps the
 last valid database if an update fails.
 
 The exporter refreshes successful DNS lookups for active hops about once an
-hour. On failure it keeps the last answer. Each field retries independently
-after 30 seconds and doubles the delay up to 30 minutes before applying
-±20% jitter. A DNS answer, including a missing record, resets the backoff.
+hour and caches missing records for about five minutes. On failure it keeps
+the last answer. Each field retries independently with exponential backoff
+starting at 30 seconds and ±20% jitter. Team Cymru retries are capped after
+jitter at `PINGLENS_EXPORTER_CYMRU_MAX_BACKOFF` (for example, `24h`). PTR
+retries are capped at 30 minutes before jitter. A DNS answer, including a
+missing record, resets the backoff.
 
 The RTT histogram is a [native histogram](https://prometheus.io/docs/specs/native_histograms/)
 (8 buckets per doubling, each about 9% wide). Scraped natively it is one

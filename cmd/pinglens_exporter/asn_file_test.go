@@ -22,7 +22,7 @@ func TestASNFileReload(t *testing.T) {
 	resolver := &net.Resolver{PreferGo: true, Dial: func(context.Context, string, string) (net.Conn, error) {
 		return nil, errors.New("DNS unavailable")
 	}}
-	names := traceroute.NewHopNames(resolver, time.Hour)
+	names := traceroute.NewHopNames(resolver, time.Hour, time.Hour)
 	path := filepath.Join(t.TempDir(), "GeoLite2-ASN.mmdb")
 	f := &asnFile{path: path, names: names}
 	t.Cleanup(f.close)

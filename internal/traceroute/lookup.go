@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"math/rand/v2"
 	"net"
 	"net/netip"
@@ -53,6 +54,8 @@ type HopNames struct {
 	now      func() time.Time
 	jitter   func(time.Duration) time.Duration
 	slots    chan struct{}
+
+	cymruMaxBackoff time.Duration
 
 	mu      sync.Mutex
 	localAS func(netip.Addr) (string, string, error)
@@ -129,8 +132,9 @@ func (r *cachedLookup) settled(now time.Time) bool {
 }
 
 // NewHopNames returns an empty cache that prunes entries unseen for retain.
-// A nil resolver uses net.DefaultResolver.
-func NewHopNames(resolver *net.Resolver, retain time.Duration) *HopNames {
+// A nil resolver uses net.DefaultResolver. A positive cymruMaxBackoff caps
+// failed Cymru retries after jitter; zero uses the same retry policy as PTR.
+func NewHopNames(resolver *net.Resolver, retain, cymruMaxBackoff time.Duration) *HopNames {
 	if resolver == nil {
 		resolver = net.DefaultResolver
 	}
@@ -142,6 +146,8 @@ func NewHopNames(resolver *net.Resolver, retain time.Duration) *HopNames {
 		slots:    make(chan struct{}, maxHopLookups),
 		hops:     map[netip.Addr]*hopEntry{},
 		asNames:  map[string]*asNameEntry{},
+
+		cymruMaxBackoff: cymruMaxBackoff,
 	}
 }
 
@@ -177,7 +183,11 @@ func (e *hopEntry) origin() string {
 // jitterLifetime scales d by a random factor in [1-lifetimeJitter,
 // 1+lifetimeJitter).
 func jitterLifetime(d time.Duration) time.Duration {
-	return time.Duration(float64(d) * (1 - lifetimeJitter + 2*lifetimeJitter*rand.Float64()))
+	delay := float64(d) * (1 - lifetimeJitter + 2*lifetimeJitter*rand.Float64())
+	if delay >= float64(math.MaxInt64) {
+		return time.Duration(math.MaxInt64)
+	}
+	return time.Duration(delay)
 }
 
 // Get marks addr as seen, starts any lookup that is due, and returns the
@@ -194,12 +204,12 @@ func (c *HopNames) Get(addr netip.Addr) (HopName, bool) {
 		c.hops[addr] = entry
 	}
 	entry.seen = now
-	c.refreshLocked(&entry.ptr, &c.ptrLookups, now, func(ctx context.Context) (string, error) {
+	c.refreshLocked(&entry.ptr, &c.ptrLookups, now, 0, func(ctx context.Context) (string, error) {
 		return lookupHost(ctx, c.resolver, addr)
 	}, nil)
 	if !entry.noASN {
 		if entry.localASN == "" {
-			c.refreshLocked(&entry.asn, &c.asnLookups, now, func(ctx context.Context) (string, error) {
+			c.refreshLocked(&entry.asn, &c.asnLookups, now, c.cymruMaxBackoff, func(ctx context.Context) (string, error) {
 				return lookupASN(ctx, c.resolver, addr)
 			}, func(now time.Time) { c.touchASNameLocked(entry, now) })
 		}
@@ -315,7 +325,7 @@ func (c *HopNames) touchASNameLocked(entry *hopEntry, now time.Time) {
 		c.asNames[asn] = as
 	}
 	as.seen = now
-	c.refreshLocked(&as.name, &c.asNameLookups, now, func(ctx context.Context) (string, error) {
+	c.refreshLocked(&as.name, &c.asNameLookups, now, c.cymruMaxBackoff, func(ctx context.Context) (string, error) {
 		return lookupASName(ctx, c.resolver, asn)
 	}, nil)
 }
@@ -323,7 +333,7 @@ func (c *HopNames) touchASNameLocked(entry *hopEntry, now time.Time) {
 // refreshLocked starts lookup for rec when it is due and none is in flight,
 // and counts its outcome in counts. after runs with the cache locked once
 // the outcome is stored.
-func (c *HopNames) refreshLocked(rec *cachedLookup, counts *lookupCounts, now time.Time, lookup func(context.Context) (string, error), after func(time.Time)) {
+func (c *HopNames) refreshLocked(rec *cachedLookup, counts *lookupCounts, now time.Time, maxBackoff time.Duration, lookup func(context.Context) (string, error), after func(time.Time)) {
 	if rec.busy || now.Before(rec.retryAt) {
 		return
 	}
@@ -336,7 +346,7 @@ func (c *HopNames) refreshLocked(rec *cachedLookup, counts *lookupCounts, now ti
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		done := c.now()
-		rec.store(value, err, done, c.jitter)
+		rec.store(value, err, done, maxBackoff, c.jitter)
 		if after != nil {
 			after(done)
 		}
@@ -346,14 +356,26 @@ func (c *HopNames) refreshLocked(rec *cachedLookup, counts *lookupCounts, now ti
 // store records a lookup outcome. Lifetimes count from now, the moment the
 // lookup finished, so a hop that keeps replying cannot keep an answer alive.
 // A failure keeps the previous answer.
-func (r *cachedLookup) store(value string, err error, now time.Time, jitter func(time.Duration) time.Duration) {
+func (r *cachedLookup) store(value string, err error, now time.Time, maxBackoff time.Duration, jitter func(time.Duration) time.Duration) {
 	r.busy = false
 	if err != nil {
 		if !r.answered && r.failingSince.IsZero() {
 			r.failingSince = now
 		}
-		r.backoff = min(failureRetryCap, max(failureRetry, 2*r.backoff))
-		r.retryAt = now.Add(jitter(r.backoff))
+		limit := maxBackoff
+		if limit == 0 {
+			limit = failureRetryCap
+		}
+		if r.backoff == 0 {
+			r.backoff = min(failureRetry, limit)
+		} else {
+			r.backoff += min(r.backoff, limit-r.backoff)
+		}
+		delay := jitter(r.backoff)
+		if maxBackoff > 0 {
+			delay = min(delay, maxBackoff)
+		}
+		r.retryAt = now.Add(delay)
 		return
 	}
 	r.answered = true

@@ -91,6 +91,8 @@ spec:
               value: /config/config.yml
             - name: PINGLENS_EXPORTER_LISTEN
               value: ":{{ .Values.service.port }}"
+            - name: PINGLENS_EXPORTER_CYMRU_MAX_BACKOFF
+              value: {{ .Values.cymru.maxBackoff | quote }}
             {{- with $databasePath }}
             - name: PINGLENS_EXPORTER_ASN_DB
               value: {{ . | quote }}

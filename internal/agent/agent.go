@@ -54,7 +54,7 @@ func Run(ctx context.Context, cfg Config, logger *slog.Logger) error {
 		return err
 	}
 	defer prober.Close()
-	names := traceroute.NewHopNames(nil, hopNameRetention)
+	names := traceroute.NewHopNames(nil, hopNameRetention, 0)
 	go pruneHopNames(ctx, names)
 	client := &http.Client{Timeout: 40 * time.Second}
 	for {
