@@ -194,14 +194,10 @@ the ASN alone, Cymru supplies the organization for that ASN. PTR names still
 come from DNS. The exporter loads replacement files in place and keeps the
 last valid database if an update fails.
 
-For active hops, the exporter refreshes successful Team Cymru origin ASN and
-AS name lookups every 24 hours and PTR names every hour. It evicts hops unseen
-for an hour and shared AS names unused for an hour.
-
-On lookup failure the exporter keeps the last answer. Each field retries
-independently after 30 seconds and doubles the delay up to one hour before
-applying ±20% jitter (48–72 minutes at the cap). A DNS answer, including a
-missing record, resets the backoff. Refresh intervals also use ±20% jitter.
+The exporter refreshes successful DNS lookups for active hops about once an
+hour. On failure it keeps the last answer. Each field retries independently
+after 30 seconds and doubles the delay up to 30 minutes before applying
+±20% jitter. A DNS answer, including a missing record, resets the backoff.
 
 The RTT histogram is a [native histogram](https://prometheus.io/docs/specs/native_histograms/)
 (8 buckets per doubling, each about 9% wide). Scraped natively it is one

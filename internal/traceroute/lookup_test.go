@@ -105,10 +105,10 @@ func TestHopNamesFailureBackoff(t *testing.T) {
 	lookup(t, names, privateHop)
 
 	dns.drop(privatePTR)
-	clock.Advance(time.Hour)
+	clock.Advance(answerLifetime)
 	lookup(t, names, privateHop)
 	delays := []time.Duration{30 * time.Second, time.Minute, 2 * time.Minute, 4 * time.Minute,
-		8 * time.Minute, 16 * time.Minute, 32 * time.Minute, time.Hour, time.Hour}
+		8 * time.Minute, 16 * time.Minute, 30 * time.Minute, 30 * time.Minute}
 	for i, delay := range delays {
 		clock.Advance(delay - time.Second)
 		if got := lookup(t, names, privateHop); got.Host != "gw1.example.net" || dns.queries(privatePTR) != i+2 {
@@ -129,7 +129,7 @@ func TestHopNamesFailureBackoff(t *testing.T) {
 
 	// Both a successful refresh and a definitive miss restart the backoff.
 	dns.drop(privatePTR)
-	clock.Advance(time.Hour)
+	clock.Advance(answerLifetime)
 	lookup(t, names, privateHop)
 	dns.nxdomain(privatePTR)
 	clock.Advance(failureRetry)
@@ -161,35 +161,9 @@ func TestHopNamesASNChangeDropsOldDescription(t *testing.T) {
 	}
 
 	dns.set(origin, txt("64501 | 8.8.4.0/24 | US | arin | 2023-12-28"))
-	clock.Advance(24 * time.Hour)
+	clock.Advance(answerLifetime)
 	if got := lookup(t, names, addr); got.ASN != "AS64501" || got.ASName != "" {
 		t.Fatalf("after the ASN changed = %+v, want AS64501 without a description", got)
-	}
-}
-
-func TestHopNamesRefreshesActiveCymruAnswersDaily(t *testing.T) {
-	dns, names, clock := newTestHopNames(t)
-	addr := netip.MustParseAddr("8.8.4.4")
-	const origin = "4.4.8.8.origin.asn.cymru.com."
-	const asName = "AS15169.asn.cymru.com."
-	dns.set("4.4.8.8.in-addr.arpa.", ptr("hop.example.net."))
-	dns.set(origin, txt("15169 | 8.8.4.0/24 | US | arin | 2023-12-28"))
-	dns.set(asName, txt("15169 | US | arin | 2000-03-30 | OLD NAME"))
-	lookup(t, names, addr)
-	dns.set(asName, txt("15169 | US | arin | 2000-03-30 | NEW NAME"))
-
-	for range 47 {
-		clock.Advance(30 * time.Minute)
-		names.Prune()
-		lookup(t, names, addr)
-	}
-	clock.Advance(30*time.Minute - time.Second)
-	if got := lookup(t, names, addr); got.ASName != "OLD NAME" || dns.queries(origin) != 1 || dns.queries(asName) != 1 {
-		t.Fatalf("before 24h: name %q, origin/name queries %d/%d", got.ASName, dns.queries(origin), dns.queries(asName))
-	}
-	clock.Advance(time.Second)
-	if got := lookup(t, names, addr); got.ASName != "NEW NAME" || dns.queries(origin) != 2 || dns.queries(asName) != 2 {
-		t.Fatalf("at 24h: name %q, origin/name queries %d/%d", got.ASName, dns.queries(origin), dns.queries(asName))
 	}
 }
 
@@ -282,7 +256,7 @@ func TestHopNamesCountLookups(t *testing.T) {
 	lookup(t, names, netip.MustParseAddr("8.8.8.8"))
 
 	dns.drop(privatePTR)
-	clock.Advance(time.Hour)
+	clock.Advance(answerLifetime)
 	lookup(t, names, privateHop)
 
 	want := LookupStats{
