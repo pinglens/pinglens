@@ -1,3 +1,11 @@
+{{- $updater := .Values.geoip.updater }}
+{{- $databasePath := .Values.geoip.databasePath }}
+{{- $podSecurity := .Values.podSecurityContext }}
+{{- if $updater.enabled }}
+{{- include "pinglens_exporter.validateGeoip" . }}
+{{- $databasePath = "/usr/share/GeoIP/GeoLite2-ASN.mmdb" }}
+{{- $podSecurity = merge (deepCopy $podSecurity) (dict "fsGroup" 65532) }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -36,11 +44,44 @@ spec:
       {{- end }}
       serviceAccountName: {{ include "pinglens_exporter.serviceAccountName" . }}
       securityContext:
-        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+        {{- toYaml $podSecurity | nindent 8 }}
       volumes:
         - name: config
           configMap:
             name: {{ include "pinglens_exporter.fullname" . }}
+        {{- if $updater.enabled }}
+        - name: geoip-data
+          emptyDir:
+            sizeLimit: {{ $updater.sizeLimit | quote }}
+        - name: geoip-credentials
+          secret:
+            secretName: {{ include "pinglens_exporter.geoipSecretName" . | quote }}
+            optional: true
+            defaultMode: 0440
+            items:
+              - key: {{ $updater.accountIdKey | quote }}
+                path: account-id
+              - key: {{ $updater.licenseKeyKey | quote }}
+                path: license-key
+        {{- end }}
+        {{- with .Values.extraVolumes }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- if or $updater.enabled .Values.extraInitContainers }}
+      initContainers:
+        {{- if $updater.enabled }}
+        - name: geoip-init
+          {{- include "pinglens_exporter.geoipContainer" . | nindent 10 }}
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              timeout 30 /usr/bin/geoipupdate ||
+                echo "Initial ASN update failed; starting exporter with Team Cymru fallback" >&2
+        {{- end }}
+        {{- with .Values.extraInitContainers }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- end }}
       containers:
         - name: {{ .Chart.Name }}
           image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
@@ -50,12 +91,24 @@ spec:
               value: /config/config.yml
             - name: PINGLENS_EXPORTER_LISTEN
               value: ":{{ .Values.service.port }}"
+            {{- with $databasePath }}
+            - name: PINGLENS_EXPORTER_ASN_DB
+              value: {{ . | quote }}
+            {{- end }}
           securityContext:
             {{- toYaml .Values.securityContext | nindent 12 }}
           volumeMounts:
             - name: config
               mountPath: /config
               readOnly: true
+            {{- if $updater.enabled }}
+            - name: geoip-data
+              mountPath: /usr/share/GeoIP
+              readOnly: true
+            {{- end }}
+            {{- with .Values.extraVolumeMounts }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
           ports:
             - name: http
               containerPort: {{ .Values.service.port }}
@@ -74,6 +127,30 @@ spec:
             periodSeconds: 5
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
+        {{- if $updater.enabled }}
+        - name: geoip-update
+          {{- include "pinglens_exporter.geoipContainer" . | nindent 10 }}
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              trap 'exit 0' TERM INT
+              remaining=0
+              while :; do
+                if [ "$remaining" -le 0 ] || [ ! -s "$GEOIPUPDATE_DB_DIR/GeoLite2-ASN.mmdb" ]; then
+                  if timeout 300 /usr/bin/geoipupdate; then
+                    remaining=$(({{ $updater.refreshHours }} * 60))
+                  else
+                    echo "ASN update failed; retrying in 60 seconds" >&2
+                    remaining=1
+                  fi
+                fi
+                sleep 60 & wait "$!"
+                remaining=$((remaining - 1))
+              done
+        {{- end }}
+        {{- with .Values.extraContainers }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

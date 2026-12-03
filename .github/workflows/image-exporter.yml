@@ -8,6 +8,7 @@ on:
     branches: [main]
     paths:
       - cmd/pinglens_exporter/**
+      - internal/asndb/**
       - internal/exporter/**
       - internal/target/**
       - internal/traceroute/**
@@ -19,6 +20,7 @@ on:
   pull_request:
     paths:
       - cmd/pinglens_exporter/**
+      - internal/asndb/**
       - internal/exporter/**
       - internal/target/**
       - internal/traceroute/**

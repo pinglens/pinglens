@@ -46,6 +46,16 @@ func run(ctx context.Context, logger *slog.Logger) error {
 		return err
 	}
 
+	db := asnFile{path: os.Getenv("PINGLENS_EXPORTER_ASN_DB"), names: names}
+	var checkDB <-chan time.Time
+	if db.path != "" {
+		db.refresh(logger)
+		defer db.close()
+		ticker := time.NewTicker(reloadInterval)
+		defer ticker.Stop()
+		checkDB = ticker.C
+	}
+
 	server := &http.Server{Addr: listen, Handler: exp.Handler(), ReadHeaderTimeout: 10 * time.Second}
 	serveErr := make(chan error, 1)
 	go func() {
@@ -63,11 +73,18 @@ func run(ctx context.Context, logger *slog.Logger) error {
 		close(runDone)
 	}()
 
-	select {
-	case <-runDone:
-	case err = <-serveErr:
-		cancel()
-		<-runDone
+running:
+	for {
+		select {
+		case <-runDone:
+			break running
+		case err = <-serveErr:
+			cancel()
+			<-runDone
+			break running
+		case <-checkDB:
+			db.refresh(logger)
+		}
 	}
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer shutdownCancel()

@@ -166,7 +166,8 @@ docker run --cap-drop ALL --cap-add NET_RAW --user 0 -p 9430:9430 \
 |---|---|---|
 | `PINGLENS_EXPORTER_CONFIG` | `/config/config.yml` | Config file |
 | `PINGLENS_EXPORTER_LISTEN` | `:9430` | Listen address |
-| `PINGLENS_EXPORTER_RELOAD_INTERVAL` | `30s` | How often the config file is re-read |
+| `PINGLENS_EXPORTER_ASN_DB` | empty | Path to a GeoLite2-ASN or GeoIP2-ASN `.mmdb` file |
+| `PINGLENS_EXPORTER_RELOAD_INTERVAL` | `30s` | How often the exporter checks its config and ASN database for updates |
 | `PINGLENS_LOG_LEVEL` | `info` | Log level |
 
 `/metrics` serves the metrics, `/healthz` passes once traces run, and
@@ -186,14 +187,17 @@ Every series except `pinglens_trace_hop_info` also carries `target` and the
 target's labels. `ttl` is zero-padded (`01`), so it sorts in hop order. Loss
 per hop is `1 - replies / probes sent` over any window.
 
-For active hops, the exporter refreshes successful Team Cymru origin ASN and
-AS name lookups every 24 hours and PTR names every hour. It evicts hops unseen
-for an hour and shared AS names unused for an hour.
+Set `PINGLENS_EXPORTER_ASN_DB` to prefer a local MaxMind database for
+`hop_asn` and `hop_as_name`. Team Cymru supplies the ASN and organization when
+the database is unavailable or has no ASN for the hop. If the database has
+the ASN alone, Cymru supplies the organization for that ASN. PTR names still
+come from DNS. The exporter loads replacement files in place and keeps the
+last valid database if an update fails.
 
-On lookup failure the exporter keeps the last answer. Each field retries
-independently after 30 seconds and doubles the delay up to one hour before
-applying ±20% jitter (48–72 minutes at the cap). A DNS answer, including a
-missing record, resets the backoff. Refresh intervals also use ±20% jitter.
+The exporter refreshes successful DNS lookups for active hops about once an
+hour. On failure it keeps the last answer. Each field retries independently
+after 30 seconds and doubles the delay up to 30 minutes before applying
+±20% jitter. A DNS answer, including a missing record, resets the backoff.
 
 The RTT histogram is a [native histogram](https://prometheus.io/docs/specs/native_histograms/)
 (8 buckets per doubling, each about 9% wide). Scraped natively it is one
@@ -221,6 +225,37 @@ targets:
 excludeTargets:
   - target_region: dfw
 ```
+
+To download and refresh GeoLite2-ASN with the official MaxMind updater,
+create a Kubernetes Secret containing your MaxMind `account-id` and
+`license-key` and supply its name in the exporter chart values:
+
+```yaml
+geoip:
+  updater:
+    enabled: true
+    existingSecret: maxmind-credentials
+```
+
+For a database you supply yourself, leave the updater disabled and point the
+exporter at a mounted directory. For example, with an existing volume claim:
+
+```yaml
+geoip:
+  databasePath: /usr/share/GeoIP/GeoLite2-ASN.mmdb
+extraVolumes:
+  - name: geoip-data
+    persistentVolumeClaim:
+      claimName: geoip-data
+extraVolumeMounts:
+  - name: geoip-data
+    mountPath: /usr/share/GeoIP
+    readOnly: true
+```
+
+Alternatively, use an `emptyDir` and populate it with `extraInitContainers`
+and `extraContainers`. Publish updates by atomically replacing the file in the
+mounted directory.
 
 ### Exporter health
 
