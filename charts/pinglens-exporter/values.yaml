@@ -52,9 +52,11 @@ cymru:
   # Maximum retry interval for failed Team Cymru origin ASN and AS name lookups.
   maxBackoff: "1h"
 
-# Local MaxMind-compatible ASN database. An empty path uses Team Cymru.
+# Local MaxMind-compatible ASN database.
 geoip:
   databasePath: ""
+  # Query Team Cymru for ASN or organization fields missing from local data.
+  cymruFallback: true
   updater:
     # Download GeoLite2-ASN into a pod-local volume.
     enabled: false
