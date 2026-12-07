@@ -6,11 +6,13 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -34,14 +36,20 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	configPath := env("PINGLENS_EXPORTER_CONFIG", "/config/config.yml")
 	listen := env("PINGLENS_EXPORTER_LISTEN", ":9430")
 	reloadInterval := envDuration("PINGLENS_EXPORTER_RELOAD_INTERVAL", 30*time.Second)
-	cymruMaxBackoff := envDuration("PINGLENS_EXPORTER_CYMRU_MAX_BACKOFF", time.Hour)
+	cymruFallback, err := strconv.ParseBool(env("PINGLENS_EXPORTER_CYMRU_FALLBACK", "true"))
+	if err != nil {
+		return fmt.Errorf("PINGLENS_EXPORTER_CYMRU_FALLBACK: %w", err)
+	}
 
 	prober, err := traceroute.NewProber(logger)
 	if err != nil {
 		return err
 	}
 	defer prober.Close()
-	names := traceroute.NewHopNames(net.DefaultResolver, time.Hour, cymruMaxBackoff)
+	names := traceroute.NewHopNames(net.DefaultResolver, time.Hour, traceroute.CymruConfig{
+		DisableFallback: !cymruFallback,
+		MaxBackoff:      envDuration("PINGLENS_EXPORTER_CYMRU_MAX_BACKOFF", time.Hour),
+	})
 	exp, err := exporter.New(logger, configPath, prober, names)
 	if err != nil {
 		return err

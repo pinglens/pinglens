@@ -46,8 +46,16 @@ type HopName struct {
 	ASName string
 }
 
+// CymruConfig controls DNS lookups for missing ASN and organization fields.
+// The zero value enables fallback with the same retry policy as PTR.
+type CymruConfig struct {
+	DisableFallback bool
+	// MaxBackoff caps failed retries after jitter when positive.
+	MaxBackoff time.Duration
+}
+
 // HopNames caches PTR names, origin ASNs and AS descriptions. An optional
-// local lookup supplies AS annotations; missing fields are resolved via DNS.
+// local lookup supplies AS annotations before the configured DNS fallback.
 type HopNames struct {
 	resolver *net.Resolver
 	retain   time.Duration
@@ -55,7 +63,7 @@ type HopNames struct {
 	jitter   func(time.Duration) time.Duration
 	slots    chan struct{}
 
-	cymruMaxBackoff time.Duration
+	cymru CymruConfig
 
 	mu      sync.Mutex
 	localAS func(netip.Addr) (string, string, error)
@@ -132,9 +140,8 @@ func (r *cachedLookup) settled(now time.Time) bool {
 }
 
 // NewHopNames returns an empty cache that prunes entries unseen for retain.
-// A nil resolver uses net.DefaultResolver. A positive cymruMaxBackoff caps
-// failed Cymru retries after jitter; zero uses the same retry policy as PTR.
-func NewHopNames(resolver *net.Resolver, retain, cymruMaxBackoff time.Duration) *HopNames {
+// A nil resolver uses net.DefaultResolver.
+func NewHopNames(resolver *net.Resolver, retain time.Duration, cymru CymruConfig) *HopNames {
 	if resolver == nil {
 		resolver = net.DefaultResolver
 	}
@@ -147,13 +154,13 @@ func NewHopNames(resolver *net.Resolver, retain, cymruMaxBackoff time.Duration) 
 		hops:     map[netip.Addr]*hopEntry{},
 		asNames:  map[string]*asNameEntry{},
 
-		cymruMaxBackoff: cymruMaxBackoff,
+		cymru: cymru,
 	}
 }
 
 // SetASNLookup installs a local ASN and organization lookup and refreshes
-// cached hops from it. Passing nil restores DNS-only lookups. When this
-// method returns, the previous lookup is no longer in use.
+// cached hops from it. Passing nil clears the local lookup. When this method
+// returns, the previous lookup is no longer in use.
 func (c *HopNames) SetASNLookup(lookup func(netip.Addr) (string, string, error)) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -207,9 +214,9 @@ func (c *HopNames) Get(addr netip.Addr) (HopName, bool) {
 	c.refreshLocked(&entry.ptr, &c.ptrLookups, now, 0, func(ctx context.Context) (string, error) {
 		return lookupHost(ctx, c.resolver, addr)
 	}, nil)
-	if !entry.noASN {
+	if !entry.noASN && !c.cymru.DisableFallback {
 		if entry.localASN == "" {
-			c.refreshLocked(&entry.asn, &c.asnLookups, now, c.cymruMaxBackoff, func(ctx context.Context) (string, error) {
+			c.refreshLocked(&entry.asn, &c.asnLookups, now, c.cymru.MaxBackoff, func(ctx context.Context) (string, error) {
 				return lookupASN(ctx, c.resolver, addr)
 			}, func(now time.Time) { c.touchASNameLocked(entry, now) })
 		}
@@ -296,7 +303,8 @@ func (c *HopNames) Prune() {
 func (c *HopNames) nameLocked(entry *hopEntry, now time.Time) (HopName, bool) {
 	name := HopName{Host: entry.ptr.value}
 	done := entry.ptr.settled(now)
-	if entry.noASN {
+	if entry.noASN || c.cymru.DisableFallback {
+		name.ASN, name.ASName = entry.localASN, entry.localOrg
 		return name, done
 	}
 	done = done && (entry.localASN != "" || entry.asn.settled(now))
@@ -325,7 +333,7 @@ func (c *HopNames) touchASNameLocked(entry *hopEntry, now time.Time) {
 		c.asNames[asn] = as
 	}
 	as.seen = now
-	c.refreshLocked(&as.name, &c.asNameLookups, now, c.cymruMaxBackoff, func(ctx context.Context) (string, error) {
+	c.refreshLocked(&as.name, &c.asNameLookups, now, c.cymru.MaxBackoff, func(ctx context.Context) (string, error) {
 		return lookupASName(ctx, c.resolver, asn)
 	}, nil)
 }

@@ -167,6 +167,7 @@ docker run --cap-drop ALL --cap-add NET_RAW --user 0 -p 9430:9430 \
 | `PINGLENS_EXPORTER_CONFIG` | `/config/config.yml` | Config file |
 | `PINGLENS_EXPORTER_LISTEN` | `:9430` | Listen address |
 | `PINGLENS_EXPORTER_ASN_DB` | empty | Path to a GeoLite2-ASN or GeoIP2-ASN `.mmdb` file |
+| `PINGLENS_EXPORTER_CYMRU_FALLBACK` | `true` | Query Team Cymru for missing ASN or organization data (Helm: `geoip.cymruFallback`) |
 | `PINGLENS_EXPORTER_CYMRU_MAX_BACKOFF` | `1h` | Maximum retry interval for failed Team Cymru lookups (Helm: `cymru.maxBackoff`) |
 | `PINGLENS_EXPORTER_RELOAD_INTERVAL` | `30s` | How often the exporter checks its config and ASN database for updates |
 | `PINGLENS_LOG_LEVEL` | `info` | Log level |
@@ -189,11 +190,12 @@ target's labels. `ttl` is zero-padded (`01`), so it sorts in hop order. Loss
 per hop is `1 - replies / probes sent` over any window.
 
 Set `PINGLENS_EXPORTER_ASN_DB` to prefer a local MaxMind database for
-`hop_asn` and `hop_as_name`. Team Cymru supplies the ASN and organization when
-the database is unavailable or has no ASN for the hop. If the database has
-the ASN alone, Cymru supplies the organization for that ASN. PTR names still
-come from DNS. The exporter loads replacement files in place and keeps the
-last valid database if an update fails.
+`hop_asn` and `hop_as_name`. By default, Team Cymru supplies missing fields,
+including when the database is unavailable. Set `geoip.cymruFallback: false`
+to use local ASN data exclusively. Missing fields stay empty, including
+while the exporter waits for its first database. PTR names still come from
+DNS. The exporter reloads replacement files and keeps the last valid
+database if an update fails.
 
 The exporter refreshes successful DNS lookups for active hops about once an
 hour and caches missing records for about five minutes. On failure it keeps

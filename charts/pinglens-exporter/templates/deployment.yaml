@@ -76,7 +76,7 @@ spec:
           args:
             - |
               timeout 30 /usr/bin/geoipupdate ||
-                echo "Initial ASN update failed; starting exporter with Team Cymru fallback" >&2
+                echo "Initial ASN update failed; the updater will retry" >&2
         {{- end }}
         {{- with .Values.extraInitContainers }}
         {{- toYaml . | nindent 8 }}
@@ -93,6 +93,8 @@ spec:
               value: ":{{ .Values.service.port }}"
             - name: PINGLENS_EXPORTER_CYMRU_MAX_BACKOFF
               value: {{ .Values.cymru.maxBackoff | quote }}
+            - name: PINGLENS_EXPORTER_CYMRU_FALLBACK
+              value: {{ .Values.geoip.cymruFallback | quote }}
             {{- with $databasePath }}
             - name: PINGLENS_EXPORTER_ASN_DB
               value: {{ . | quote }}

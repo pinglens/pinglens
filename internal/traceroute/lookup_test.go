@@ -2,6 +2,7 @@ package traceroute
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/netip"
 	"sync"
@@ -58,6 +59,36 @@ func TestHopNamesLocalASNFallback(t *testing.T) {
 	check("AS64501", "DNS ORG", 1)
 	setLocal("AS64500", "UPDATED ORG")
 	check("AS64500", "UPDATED ORG", 1)
+}
+
+func TestHopNamesWithoutCymruFallback(t *testing.T) {
+	dns := newFakeDNS(t)
+	addr := netip.MustParseAddr("8.8.4.4")
+	dns.set("4.4.8.8.in-addr.arpa.", ptr("router.example.net."))
+	dns.set("4.4.8.8.origin.asn.cymru.com.", txt("64500 | 8.8.4.0/24"))
+	dns.set("AS64500.asn.cymru.com.", txt("64500 | US | arin | 2023-12-28 | DNS ORG"))
+	names := NewHopNames(dns.resolver, time.Hour, CymruConfig{DisableFallback: true})
+	check := func(asn, org string) {
+		t.Helper()
+		lookup(t, names, addr)
+		got, settled := names.Get(addr)
+		want := HopName{Host: "router.example.net", ASN: asn, ASName: org}
+		if got != want || !settled {
+			t.Fatalf("Get = %+v, settled %t; want %+v, settled", got, settled, want)
+		}
+	}
+	check("", "")
+	for _, record := range []struct{ asn, org string }{
+		{"AS64500", "LOCAL ORG"}, {"AS64500", ""}, {"", ""},
+	} {
+		names.SetASNLookup(func(netip.Addr) (string, string, error) { return record.asn, record.org, nil })
+		check(record.asn, record.org)
+	}
+	names.SetASNLookup(func(netip.Addr) (string, string, error) { return "", "", errors.New("invalid record") })
+	check("", "")
+	if got := names.Lookups(); got != (LookupStats{PTR: LookupResults{Success: 1}}) {
+		t.Fatalf("lookups = %+v, want one PTR lookup only", got)
+	}
 }
 
 // TestHopNamesAnswerExpiresAfterAnHour covers the original bug: a hop that
@@ -149,7 +180,7 @@ func TestHopNamesFailureBackoff(t *testing.T) {
 func TestCymruRetryCeiling(t *testing.T) {
 	dns, names, clock := newTestHopNames(t)
 	const cap = 32 * time.Second
-	names.cymruMaxBackoff = cap
+	names.cymru.MaxBackoff = cap
 	names.jitter = func(d time.Duration) time.Duration { return d + d/5 }
 	addr := netip.MustParseAddr("8.8.4.4")
 	partial := netip.MustParseAddr("8.8.8.8")
@@ -360,7 +391,7 @@ func newTestHopNames(t *testing.T) (*fakeDNS, *HopNames, *fakeClock) {
 	t.Cleanup(func() { lookupTimeout = previous })
 	dns := newFakeDNS(t)
 	clock := &fakeClock{now: time.Unix(1_700_000_000, 0)}
-	names := NewHopNames(dns.resolver, time.Hour, time.Hour)
+	names := NewHopNames(dns.resolver, time.Hour, CymruConfig{MaxBackoff: time.Hour})
 	names.now = clock.Now
 	// Exact lifetimes keep the expiry tests on fixed boundaries.
 	names.jitter = func(d time.Duration) time.Duration { return d }
